@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"laba3/database"
 	"log"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,12 +19,14 @@ import (
 )
 
 type TextProcessor struct {
-	db           *sql.DB
-	mainWindow   fyne.Window
-	currentUser  int
-	username     string
-	accessRights map[rune]bool
-	autoRefresh  *time.Timer
+	db             *sql.DB
+	mainWindow     fyne.Window
+	currentUser    int
+	username       string
+	accessRights   map[rune]bool
+	autoRefresh    *time.Timer
+	rightsInfo     *widget.Label
+	resultsDisplay *widget.Label
 }
 
 func CreateTextProcessor(db *sql.DB) *TextProcessor {
@@ -96,7 +100,10 @@ func (tp *TextProcessor) authenticateUser(name string) {
 	tp.currentUser = userID
 	tp.username = name
 
-	tp.loadAccessRights()
+	if err := tp.loadAccessRights(); err != nil {
+		dialog.ShowError(err, tp.mainWindow)
+		return
+	}
 
 	log.Printf("Сессия пользователя %s активна. Доступные символы: %v", name, tp.getAccessList())
 
@@ -105,19 +112,28 @@ func (tp *TextProcessor) authenticateUser(name string) {
 	tp.initAutoRefresh()
 }
 
-func (tp *TextProcessor) loadAccessRights() {
+func (tp *TextProcessor) loadAccessRights() error {
 	rights, err := database.GetPermissions(tp.db, tp.currentUser)
 	if err != nil {
-		log.Printf("Ошибка загрузки прав доступа: %v", err)
-		return
+		return fmt.Errorf("ошибка загрузки прав доступа: %w", err)
 	}
 
+	previous := tp.accessRights
 	tp.accessRights = make(map[rune]bool)
 	for _, right := range rights {
 		if len(right) > 0 {
 			tp.accessRights[[]rune(right)[0]] = true
 		}
 	}
+	if tp.rightsInfo != nil && !maps.Equal(previous, tp.accessRights) {
+		tp.rightsInfo.SetText(tp.rightsText())
+		tp.resultsDisplay.SetText("")
+	}
+	return nil
+}
+
+func (tp *TextProcessor) rightsText() string {
+	return "Разрешенные символы: " + strings.Join(tp.getAccessList(), ", ")
 }
 
 func (tp *TextProcessor) getAccessList() []string {
@@ -125,6 +141,7 @@ func (tp *TextProcessor) getAccessList() []string {
 	for char := range tp.accessRights {
 		allowed = append(allowed, string(char))
 	}
+	slices.Sort(allowed)
 	return allowed
 }
 
@@ -133,37 +150,18 @@ func (tp *TextProcessor) initAutoRefresh() {
 		tp.autoRefresh.Stop()
 	}
 
+	session := tp.rightsInfo
 	tp.autoRefresh = time.AfterFunc(2*time.Second, func() {
-		previousRights := make(map[rune]bool)
-		for k, v := range tp.accessRights {
-			previousRights[k] = v
-		}
-
-		tp.loadAccessRights()
-
-		modified := len(tp.accessRights) != len(previousRights)
-		if !modified {
-			for char := range tp.accessRights {
-				if !previousRights[char] {
-					modified = true
-					break
-				}
+		fyne.Do(func() {
+			if tp.rightsInfo != session {
+				return
 			}
-		}
-
-		if modified {
-			log.Printf("Обновлены права доступа для %s: %v", tp.username, tp.getAccessList())
-			tp.updateInterface()
-		}
-
-		tp.initAutoRefresh()
+			if err := tp.loadAccessRights(); err != nil {
+				log.Print(err)
+			}
+			tp.initAutoRefresh()
+		})
 	})
-}
-
-func (tp *TextProcessor) updateInterface() {
-	if tp.mainWindow.Content() != nil {
-		tp.displayWorkArea()
-	}
 }
 
 func (tp *TextProcessor) displayWorkArea() {
@@ -172,6 +170,7 @@ func (tp *TextProcessor) displayWorkArea() {
 	textInput.Wrapping = fyne.TextWrapWord
 
 	resultsDisplay := widget.NewLabel("")
+	tp.resultsDisplay = resultsDisplay
 	resultsDisplay.Wrapping = fyne.TextWrapWord
 	resultsDisplay.TextStyle = fyne.TextStyle{Bold: true}
 
@@ -193,15 +192,15 @@ func (tp *TextProcessor) displayWorkArea() {
 	})
 
 	reloadRights := widget.NewButton("Перезагрузить права", func() {
-		tp.loadAccessRights()
-		tp.updateInterface()
+		if err := tp.loadAccessRights(); err != nil {
+			dialog.ShowError(err, tp.mainWindow)
+			return
+		}
 		dialog.ShowInformation("Готово", "Права доступа успешно перезагружены", tp.mainWindow)
 	})
 
 	endSession := widget.NewButton("Завершить сеанс", func() {
-		if tp.autoRefresh != nil {
-			tp.autoRefresh.Stop()
-		}
+		tp.Shutdown()
 		tp.currentUser = 0
 		tp.username = ""
 		tp.accessRights = make(map[rune]bool)
@@ -210,13 +209,13 @@ func (tp *TextProcessor) displayWorkArea() {
 
 	userProfile := widget.NewLabel(fmt.Sprintf("Текущий пользователь: %s", tp.username))
 
-	rightsInfo := widget.NewLabel(fmt.Sprintf("Разрешенные символы: %s", strings.Join(tp.getAccessList(), ", ")))
+	tp.rightsInfo = widget.NewLabel(tp.rightsText())
 
 	autoRefreshStatus := widget.NewLabel("Автообновление прав: активно (интервал 2 сек)")
 
 	headerSection := container.NewVBox(
 		userProfile,
-		rightsInfo,
+		tp.rightsInfo,
 		autoRefreshStatus,
 		widget.NewSeparator(),
 	)
@@ -274,7 +273,10 @@ func (tp *TextProcessor) applyFilter(input string) string {
 func (tp *TextProcessor) Shutdown() {
 	if tp.autoRefresh != nil {
 		tp.autoRefresh.Stop()
+		tp.autoRefresh = nil
 	}
+	tp.rightsInfo = nil
+	tp.resultsDisplay = nil
 }
 
 func main() {
@@ -290,4 +292,3 @@ func main() {
 
 	textProcessor.Launch()
 }
-
