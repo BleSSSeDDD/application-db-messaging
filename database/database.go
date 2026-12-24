@@ -221,6 +221,31 @@ func GetPermissions(db *sql.DB, UserID int) (AccessableLetters []string, err err
 	return letters, rows.Err()
 }
 
+func GetPermissionMatrix(db *sql.DB) (map[string]map[string]bool, error) {
+	rows, err := db.Query(`
+		SELECT u.name, l.char FROM user_letters ul
+		JOIN users u ON u.id = ul.user_id
+		JOIN letters l ON l.id = ul.letter_id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	allowed := make(map[string]map[string]bool)
+	for rows.Next() {
+		var user, letter string
+		if err := rows.Scan(&user, &letter); err != nil {
+			return nil, err
+		}
+		if allowed[user] == nil {
+			allowed[user] = make(map[string]bool)
+		}
+		allowed[user][letter] = true
+	}
+	return allowed, rows.Err()
+}
+
 func GetLetterID(db executor, letterChar rune) (int, error) {
 	var id int
 	letterStr := string(letterChar)
