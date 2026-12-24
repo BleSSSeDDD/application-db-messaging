@@ -74,6 +74,10 @@ func (a *AdminApp) createUserTable() *widget.Table {
 		letters = []string{}
 	}
 
+	allowed, matrixErr := database.GetPermissionMatrix(a.db)
+	if matrixErr != nil {
+		log.Printf("Ошибка получения прав: %v", matrixErr)
+	}
 	log.Printf("Загружено пользователей: %d, букв: %d", len(users), len(letters))
 
 	table := widget.NewTable(
@@ -106,32 +110,10 @@ func (a *AdminApp) createUserTable() *widget.Table {
 				}
 			} else {
 				if id.Row-1 < len(users) && id.Col-1 < len(letters) {
-					userName := users[id.Row-1]
-					letter := letters[id.Col-1]
-
-					userID, err := database.FindUser(a.db, userName)
-					if err != nil {
+					if matrixErr != nil {
 						label.SetText("❌")
 						label.Importance = widget.DangerImportance
-						return
-					}
-
-					permissions, err := database.GetPermissions(a.db, userID)
-					if err != nil {
-						label.SetText("❌")
-						label.Importance = widget.DangerImportance
-						return
-					}
-
-					hasAccess := false
-					for _, perm := range permissions {
-						if perm == letter {
-							hasAccess = true
-							break
-						}
-					}
-
-					if hasAccess {
+					} else if allowed[users[id.Row-1]][letters[id.Col-1]] {
 						label.SetText("✓")
 						label.Importance = widget.SuccessImportance
 					} else {
@@ -148,67 +130,37 @@ func (a *AdminApp) createUserTable() *widget.Table {
 	table.SetColumnWidth(0, 200)
 
 	table.OnSelected = func(id widget.TableCellID) {
-		if id.Row > 0 && id.Col > 0 {
-			users, err := database.GetAllUsers(a.db)
-			if err != nil {
-				dialog.ShowError(err, a.window)
-				return
-			}
-
-			letters, err := database.GetAllLetters(a.db)
-			if err != nil {
-				dialog.ShowError(err, a.window)
-				return
-			}
-
-			if id.Row-1 < len(users) && id.Col-1 < len(letters) {
-				userName := users[id.Row-1]
-				letter := letters[id.Col-1]
-				letterRune := []rune(letter)[0]
-
-				userID, err := database.FindUser(a.db, userName)
-				if err != nil {
-					dialog.ShowError(err, a.window)
-					return
-				}
-
-				letterID, err := database.EnsureLetterExists(a.db, letterRune)
-				if err != nil {
-					dialog.ShowError(err, a.window)
-					return
-				}
-
-				permissions, err := database.GetPermissions(a.db, userID)
-				if err != nil {
-					dialog.ShowError(err, a.window)
-					return
-				}
-
-				hasAccess := false
-				for _, perm := range permissions {
-					if perm == letter {
-						hasAccess = true
-						break
-					}
-				}
-
-				if hasAccess {
-					err = database.Remove(a.db, userID, letterID)
-					if err != nil {
-						dialog.ShowError(err, a.window)
-						return
-					}
-				} else {
-					err = database.Grant(a.db, userID, letterID)
-					if err != nil {
-						dialog.ShowError(err, a.window)
-						return
-					}
-				}
-
-				a.updateMatrixTable()
-			}
+		if id.Row <= 0 || id.Col <= 0 || id.Row > len(users) || id.Col > len(letters) {
+			return
 		}
+		if matrixErr != nil {
+			dialog.ShowError(matrixErr, a.window)
+			return
+		}
+
+		userName := users[id.Row-1]
+		letter := letters[id.Col-1]
+		userID, err := database.FindUser(a.db, userName)
+		if err != nil {
+			dialog.ShowError(err, a.window)
+			return
+		}
+		letterID, err := database.GetLetterID(a.db, []rune(letter)[0])
+		if err != nil {
+			dialog.ShowError(err, a.window)
+			return
+		}
+
+		if allowed[userName][letter] {
+			err = database.Remove(a.db, userID, letterID)
+		} else {
+			err = database.Grant(a.db, userID, letterID)
+		}
+		if err != nil {
+			dialog.ShowError(err, a.window)
+			return
+		}
+		a.updateMatrixTable()
 	}
 
 	return table
