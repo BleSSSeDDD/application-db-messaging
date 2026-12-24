@@ -18,6 +18,7 @@ func Init(dbPath string) (*sql.DB, error) {
 	if !tablesExist(db) {
 		log.Println("База данных не найдена, создаём новую...")
 		if err := createTables(db); err != nil {
+			db.Close()
 			return nil, err
 		}
 		log.Println("Таблицы успешно созданы")
@@ -26,6 +27,7 @@ func Init(dbPath string) (*sql.DB, error) {
 	}
 
 	if err := db.Ping(); err != nil {
+		db.Close()
 		return nil, err
 	}
 
@@ -77,13 +79,31 @@ func createTables(db *sql.DB) error {
 	return nil
 }
 
-func GetUserID(db *sql.DB, userName string) (int, error) {
+type executor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func inTransaction(db *sql.DB, fn func(*sql.Tx) error) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func GetUserID(db executor, userName string) (int, error) {
 	var id int
 	err := db.QueryRow("SELECT id FROM users WHERE name = ?", userName).Scan(&id)
 	return id, err
 }
 
-func Grant(db *sql.DB, UserID int, LetterID int) error {
+func Grant(db executor, UserID int, LetterID int) error {
 	_, err := db.Exec(
 		"INSERT OR IGNORE INTO user_letters (user_id, letter_id) VALUES (?, ?)",
 		UserID, LetterID,
@@ -91,7 +111,7 @@ func Grant(db *sql.DB, UserID int, LetterID int) error {
 	return err
 }
 
-func CreateUser(db *sql.DB, name string) (UserID int, err error) {
+func CreateUser(db executor, name string) (UserID int, err error) {
 	_, err = db.Exec("INSERT OR IGNORE INTO users (name) VALUES (?)", name)
 	if err != nil {
 		return 0, err
@@ -101,7 +121,7 @@ func CreateUser(db *sql.DB, name string) (UserID int, err error) {
 	return UserID, err
 }
 
-func CreateLetter(db *sql.DB, letter rune) (LetterID int, err error) {
+func CreateLetter(db executor, letter rune) (LetterID int, err error) {
 	letterStr := string(letter)
 	_, err = db.Exec("INSERT OR IGNORE INTO letters (char) VALUES (?)", letterStr)
 	if err != nil {
@@ -112,23 +132,42 @@ func CreateLetter(db *sql.DB, letter rune) (LetterID int, err error) {
 }
 
 func Create(db *sql.DB, name string, letters ...rune) error {
-	UserID, err := CreateUser(db, name)
-	if err != nil {
-		return err
-	}
-
-	for _, letter := range letters {
-		LetterID, err := CreateLetter(db, letter)
+	return inTransaction(db, func(tx *sql.Tx) error {
+		userID, err := CreateUser(tx, name)
 		if err != nil {
 			return err
 		}
-
-		if err := Grant(db, UserID, LetterID); err != nil {
-			return err
+		for _, letter := range letters {
+			letterID, err := CreateLetter(tx, letter)
+			if err != nil {
+				return err
+			}
+			if err := Grant(tx, userID, letterID); err != nil {
+				return err
+			}
 		}
-	}
+		return nil
+	})
+}
 
-	return nil
+func RemoveLetters(db *sql.DB, userID int, letters ...rune) (bool, error) {
+	changed := false
+	err := inTransaction(db, func(tx *sql.Tx) error {
+		for _, letter := range letters {
+			res, err := tx.Exec(`DELETE FROM user_letters WHERE user_id = ?
+				AND letter_id = (SELECT id FROM letters WHERE char = ?)`, userID, string(letter))
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			changed = changed || n > 0
+		}
+		return nil
+	})
+	return changed && err == nil, err
 }
 
 func Remove(db *sql.DB, UserID int, LetterID int) error {
@@ -153,13 +192,8 @@ func RemoveAll(db *sql.DB, UserID int) error {
 	return err
 }
 
-func FindUser(db *sql.DB, userName string) (UserID int, err error) {
-	var id int
-	err = db.QueryRow("SELECT id FROM users WHERE name = ?", userName).Scan(&id)
-	if err != nil {
-		return 0, err
-	}
-	return id, nil
+func FindUser(db *sql.DB, userName string) (int, error) {
+	return GetUserID(db, userName)
 }
 
 func GetPermissions(db *sql.DB, UserID int) (AccessableLetters []string, err error) {
@@ -184,10 +218,10 @@ func GetPermissions(db *sql.DB, UserID int) (AccessableLetters []string, err err
 		letters = append(letters, char)
 	}
 
-	return letters, nil
+	return letters, rows.Err()
 }
 
-func GetLetterID(db *sql.DB, letterChar rune) (int, error) {
+func GetLetterID(db executor, letterChar rune) (int, error) {
 	var id int
 	letterStr := string(letterChar)
 	err := db.QueryRow("SELECT id FROM letters WHERE char = ?", letterStr).Scan(&id)
@@ -209,7 +243,7 @@ func GetAllUsers(db *sql.DB) ([]string, error) {
 		}
 		users = append(users, name)
 	}
-	return users, nil
+	return users, rows.Err()
 }
 
 func GetAllLetters(db *sql.DB) ([]string, error) {
@@ -227,17 +261,17 @@ func GetAllLetters(db *sql.DB) ([]string, error) {
 		}
 		letters = append(letters, char)
 	}
-	return letters, nil
+	return letters, rows.Err()
 }
 
 func DeleteUser(db *sql.DB, userID int) error {
-	_, err := db.Exec("DELETE FROM user_letters WHERE user_id = ?", userID)
-	if err != nil {
+	return inTransaction(db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("DELETE FROM user_letters WHERE user_id = ?", userID); err != nil {
+			return err
+		}
+		_, err := tx.Exec("DELETE FROM users WHERE id = ?", userID)
 		return err
-	}
-
-	_, err = db.Exec("DELETE FROM users WHERE id = ?", userID)
-	return err
+	})
 }
 
 func UpdateUserName(db *sql.DB, userID int, newName string) error {
@@ -246,23 +280,21 @@ func UpdateUserName(db *sql.DB, userID int, newName string) error {
 }
 
 func DeleteLetter(db *sql.DB, letterID int) error {
-	_, err := db.Exec("DELETE FROM user_letters WHERE letter_id = ?", letterID)
-	if err != nil {
+	return inTransaction(db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("DELETE FROM user_letters WHERE letter_id = ?", letterID); err != nil {
+			return err
+		}
+		_, err := tx.Exec("DELETE FROM letters WHERE id = ?", letterID)
 		return err
-	}
-
-	_, err = db.Exec("DELETE FROM letters WHERE id = ?", letterID)
-	return err
+	})
 }
 
 func EnsureLetterExists(db *sql.DB, letter rune) (int, error) {
-	letterStr := string(letter)
-	var id int
-	err := db.QueryRow("SELECT id FROM letters WHERE char = ?", letterStr).Scan(&id)
-	if err != nil {
+	id, err := GetLetterID(db, letter)
+	if err == sql.ErrNoRows {
 		return CreateLetter(db, letter)
 	}
-	return id, nil
+	return id, err
 }
 
 func UpdateLetter(db *sql.DB, letterID int, newLetter rune) error {

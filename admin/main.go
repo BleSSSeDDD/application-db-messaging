@@ -7,6 +7,7 @@ import (
 	"log"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
@@ -225,10 +226,19 @@ func (a *AdminApp) refreshMatrix() {
 	a.updateMatrixTable()
 }
 
+func validateUserName(input string) error {
+	if strings.TrimSpace(input) == "" {
+		return fmt.Errorf("имя не может быть пустым")
+	}
+	if utf8.RuneCountInString(input) > 256 {
+		return fmt.Errorf("имя не может быть длиннее 256 символов")
+	}
+	return nil
+}
+
 func validateLetters(input string) error {
-	for _, char := range input {
-		// Разрешаем пробелы, запятые и точки с запятой в качестве разделителей
-		if char != ' ' && char != ',' && char != ';' && !unicode.IsLetter(char) {
+	for _, char := range parseLetters(input) {
+		if !unicode.IsLetter(char) {
 			return fmt.Errorf("можно вводить только буквы и разделители (пробел, ',', ';')")
 		}
 	}
@@ -247,31 +257,22 @@ func validateSingleLetter(input string) error {
 }
 
 func validateUserList(input string) error {
-	lines := strings.Split(input, "\n")
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue // Пропускаем пустые строки
-		}
-		if len(trimmed) > 256 {
-			return fmt.Errorf("имя '%s' не может быть длиннее 256 символов", trimmed)
+	for _, name := range parseUsers(input) {
+		if err := validateUserName(name); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-// Вспомогательная функция для парсинга букв из строки
 func parseLetters(input string) []rune {
-	var letterRunes []rune
-	if input != "" {
-		for _, char := range input {
-			// Игнорируем разделители
-			if char != ' ' && char != ',' && char != ';' && char != '\n' && char != '\t' {
-				letterRunes = append(letterRunes, char)
-			}
+	var letters []rune
+	for _, char := range input {
+		if !unicode.IsSpace(char) && char != ',' && char != ';' {
+			letters = append(letters, char)
 		}
 	}
-	return letterRunes
+	return letters
 }
 
 // Вспомогательная функция для парсинга пользователей из строки
@@ -291,15 +292,7 @@ func (a *AdminApp) createUserManagementTab() fyne.CanvasObject {
 	// --- Управление одним пользователем (существующий функционал) ---
 	nameEntry := widget.NewEntry()
 	nameEntry.SetPlaceHolder("Введите имя пользователя")
-	nameEntry.Validator = validation.NewAllStrings(func(s string) error {
-		if len(s) > 256 {
-			return fmt.Errorf("имя не может быть длиннее 256 символов")
-		}
-		if len(s) == 0 {
-			return fmt.Errorf("имя не может быть пустым")
-		}
-		return nil
-	})
+	nameEntry.Validator = validation.NewAllStrings(validateUserName)
 
 	lettersEntry := widget.NewEntry()
 	lettersEntry.SetPlaceHolder("Введите буквы через пробел (например: A B C или А Б В)\nМожно использовать русские и латинские буквы")
@@ -367,45 +360,27 @@ func (a *AdminApp) createUserManagementTab() fyne.CanvasObject {
 			// (Можно и продолжить, просто создав пользователей, но лучше уведомить)
 		}
 
-		var createdCount, grantedCount int
+		var createdCount, updatedCount int
 		var errorMessages []string
 
 		for _, user := range users {
-			userID, err := database.FindUser(a.db, user)
-
-			if err != nil {
-				// Пользователь не найден -> Создаем
-				errCreate := database.Create(a.db, user, letterRunes...)
-				if errCreate != nil {
-					errorMessages = append(errorMessages, fmt.Sprintf("Ошибка создания '%s': %v", user, errCreate))
-				} else {
-					createdCount++
-				}
+			_, err := database.FindUser(a.db, user)
+			if err != nil && err != sql.ErrNoRows {
+				errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", user, err))
+				continue
+			}
+			if createErr := database.Create(a.db, user, letterRunes...); createErr != nil {
+				errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", user, createErr))
+				continue
+			}
+			if err == sql.ErrNoRows {
+				createdCount++
 			} else {
-				// Пользователь найден -> Выдаем права
-				var grantedForUser bool
-				for _, r := range letterRunes {
-					letterID, errEnsure := database.EnsureLetterExists(a.db, r)
-					if errEnsure != nil {
-						errorMessages = append(errorMessages, fmt.Sprintf("Ошибка (EnsureLetter) для '%s': %v", user, errEnsure))
-						continue
-					}
-					errGrant := database.Grant(a.db, userID, letterID)
-					if errGrant != nil {
-						// (database.Grant может возвращать ошибку, если право уже есть,
-						// в зависимости от реализации. Предполагаем, что он идемпотентен или игнорирует дубликаты)
-						// log.Printf("Ошибка выдачи права %c для %s: %v", r, user, errGrant)
-					} else {
-						grantedForUser = true
-					}
-				}
-				if grantedForUser {
-					grantedCount++ // Считаем, что права выданы хотя бы одному
-				}
+				updatedCount++
 			}
 		}
 
-		msg := fmt.Sprintf("Операция завершена.\nСоздано новых пользователей: %d\nВыданы права (существующим): %d", createdCount, grantedCount)
+		msg := fmt.Sprintf("Создано пользователей: %d\nОбработано существующих: %d", createdCount, updatedCount)
 		if len(errorMessages) > 0 {
 			dialog.ShowError(fmt.Errorf("%s\n\nОшибки: \n%s", msg, strings.Join(errorMessages, "\n")), a.window)
 		} else {
@@ -442,27 +417,19 @@ func (a *AdminApp) createUserManagementTab() fyne.CanvasObject {
 
 		for _, user := range users {
 			userID, err := database.FindUser(a.db, user)
+			if err == sql.ErrNoRows {
+				errorMessages = append(errorMessages, fmt.Sprintf("Пользователь '%s' не найден.", user))
+				continue
+			}
 			if err != nil {
-				errorMessages = append(errorMessages, fmt.Sprintf("Ошибка: пользователь '%s' не найден.", user))
+				errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", user, err))
 				continue
 			}
 
-			var removedForUser bool
-			for _, r := range letterRunes {
-				letterID, errGetID := database.GetLetterID(a.db, r)
-				if errGetID != nil {
-					// Если буквы нет в БД, право на нее и так ни у кого нет, это не ошибка
-					continue
-				}
-
-				errRemove := database.Remove(a.db, userID, letterID)
-				if errRemove != nil {
-					// log.Printf("Ошибка удаления права %c у %s: %v", r, user, errRemove)
-				} else {
-					removedForUser = true
-				}
-			}
-			if removedForUser {
+			changed, err := database.RemoveLetters(a.db, userID, letterRunes...)
+			if err != nil {
+				errorMessages = append(errorMessages, fmt.Sprintf("%s: %v", user, err))
+			} else if changed {
 				removedCount++
 			}
 		}
@@ -628,15 +595,7 @@ func (a *AdminApp) createUserManagementTab() fyne.CanvasObject {
 		}
 		newNameEntry := widget.NewEntry()
 		newNameEntry.SetText(userSelect.Selected)
-		newNameEntry.Validator = validation.NewAllStrings(func(s string) error {
-			if len(s) > 256 {
-				return fmt.Errorf("имя не может быть длиннее 256 символов")
-			}
-			if len(s) == 0 {
-				return fmt.Errorf("имя не может быть пустым")
-			}
-			return nil
-		})
+		newNameEntry.Validator = validation.NewAllStrings(validateUserName)
 		form := dialog.NewForm(
 			"Редактирование пользователя",
 			"Сохранить",
