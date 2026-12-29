@@ -103,11 +103,11 @@ func (a *AdminApp) createUserTable() *widget.Table {
 						label.SetText("❌")
 						label.Importance = widget.DangerImportance
 					} else if matrix.Allowed(users[id.Row-1], letters[id.Col-1]) {
-						label.SetText("✓")
 						label.Importance = widget.SuccessImportance
+						label.SetText("✓")
 					} else {
-						label.SetText("✗")
 						label.Importance = widget.WarningImportance
+						label.SetText("✗")
 					}
 				} else {
 					label.SetText("")
@@ -124,13 +124,17 @@ func (a *AdminApp) createUserTable() *widget.Table {
 		}
 		if matrixErr != nil {
 			dialog.ShowError(matrixErr, a.window)
+			a.updateMatrixTable()
 			return
 		}
 
 		if err := matrix.Toggle(a.db, users[id.Row-1], letters[id.Col-1]); err != nil {
 			dialog.ShowError(err, a.window)
+			a.updateMatrixTable()
+			return
 		}
-		a.updateMatrixTable()
+		table.Unselect(id)
+		table.RefreshItem(id)
 	}
 
 	return table

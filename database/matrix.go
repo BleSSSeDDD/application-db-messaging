@@ -69,12 +69,17 @@ func (m PermissionMatrix) Allowed(user, letter MatrixEntry) bool {
 }
 
 func (m PermissionMatrix) Toggle(db *sql.DB, user, letter MatrixEntry) error {
+	if m.allowed == nil {
+		return errors.New("матрица прав не загружена")
+	}
+	key := [2]int{user.ID, letter.ID}
+	allowed := m.allowed[key]
 	// Check the displayed IDs and labels in the same statement as the write.
 	query := `INSERT INTO user_letters (user_id, letter_id)
 		SELECT u.id, l.id FROM users u, letters l
 		WHERE u.id = ? AND u.name = ? AND l.id = ? AND l.char = ?
 		ON CONFLICT(user_id, letter_id) DO NOTHING`
-	if m.Allowed(user, letter) {
+	if allowed {
 		query = `DELETE FROM user_letters
 			WHERE user_id = (SELECT id FROM users WHERE id = ? AND name = ?)
 			AND letter_id = (SELECT id FROM letters WHERE id = ? AND char = ?)`
@@ -84,8 +89,16 @@ func (m PermissionMatrix) Toggle(db *sql.DB, user, letter MatrixEntry) error {
 		return err
 	}
 	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
+	if err != nil {
+		return err
+	}
+	if n == 0 {
 		return errors.New("матрица устарела, проверьте права в обновлённой таблице")
 	}
-	return err
+	if allowed {
+		delete(m.allowed, key)
+	} else {
+		m.allowed[key] = true
+	}
+	return nil
 }

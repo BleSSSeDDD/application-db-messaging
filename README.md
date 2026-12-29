@@ -13,7 +13,7 @@ go run ./userapp
 
 Для входа достаточно имени пользователя.
 
-`go test -bench=Matrix -count=7 ./database` · SQLite в памяти, 100×26 прав, медиана 0,89 мс.
+`go test -bench=MatrixToggle -count=5 ./database` · изменение одного права в SQLite в памяти (100×26) · медиана **27 мкс** без отрисовки.
 
 <details>
 <summary>Скриншоты</summary>

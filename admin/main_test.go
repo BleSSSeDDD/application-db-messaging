@@ -25,7 +25,8 @@ func TestMatrixClickUsesDisplayedUser(t *testing.T) {
 	app := test.NewApp()
 	defer app.Quit()
 	admin := &AdminApp{db: db, window: app.NewWindow("Test")}
-	table := admin.createUserTable()
+	admin.window.SetContent(admin.createMatrixTab())
+	table := admin.matrixScroll.Content.(*widget.Table)
 
 	first, err := database.FindUser(db, "Анна")
 	if err != nil {
@@ -34,13 +35,23 @@ func TestMatrixClickUsesDisplayedUser(t *testing.T) {
 	if err := database.DeleteUser(db, first); err != nil {
 		t.Fatal(err)
 	}
-	table.OnSelected(widget.TableCellID{Row: 2, Col: 1})
+	cell := widget.TableCellID{Row: 2, Col: 1}
+	table.Select(cell)
 	checkPermissions(t, db, "Борис")
 	checkPermissions(t, db, "Вера", "Я")
 
-	admin.createUserTable().OnSelected(widget.TableCellID{Row: 1, Col: 1})
+	table.Select(cell)
+	if admin.matrixScroll.Content != table {
+		t.Fatal("successful click replaced the table")
+	}
 	checkPermissions(t, db, "Борис", "Я")
 	checkPermissions(t, db, "Вера", "Я")
+
+	admin.refreshMatrix()
+	updated := admin.matrixScroll.Content.(*widget.Table)
+	if rows, _ := updated.Length(); rows != 3 {
+		t.Fatalf("expected header and two users after refresh, got %d rows", rows)
+	}
 }
 
 func checkPermissions(t *testing.T, db *sql.DB, name string, want ...string) {
@@ -71,7 +82,8 @@ func TestMatrixClickIgnoresRecreatedUser(t *testing.T) {
 	app := test.NewApp()
 	defer app.Quit()
 	admin := &AdminApp{db: db, window: app.NewWindow("Test")}
-	table := admin.createUserTable()
+	admin.window.SetContent(admin.createMatrixTab())
+	table := admin.matrixScroll.Content.(*widget.Table)
 
 	if err := database.DeleteUser(db, id); err != nil {
 		t.Fatal(err)
@@ -79,8 +91,15 @@ func TestMatrixClickIgnoresRecreatedUser(t *testing.T) {
 	if err := database.Create(db, "Анна", 'Я'); err != nil {
 		t.Fatal(err)
 	}
-	table.OnSelected(widget.TableCellID{Row: 1, Col: 1})
+	cell := widget.TableCellID{Row: 1, Col: 1}
+	table.Select(cell)
 	checkPermissions(t, db, "Анна", "Я")
+	updated := admin.matrixScroll.Content.(*widget.Table)
+	if updated == table {
+		t.Fatal("stale click did not reload the table")
+	}
+	updated.Select(cell)
+	checkPermissions(t, db, "Анна")
 }
 
 func TestUserNames(t *testing.T) {
