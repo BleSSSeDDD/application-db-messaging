@@ -1,6 +1,10 @@
-name: Test
+name: Test, build and release
 
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
 
 permissions:
   contents: read
@@ -15,3 +19,47 @@ jobs:
           go-version-file: go.mod
       - run: go test -tags ci ./...
       - run: go vet -tags ci ./...
+
+  windows:
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: '1'
+      GOARCH: amd64
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build Windows apps
+        run: |
+          New-Item -ItemType Directory build
+          go build -trimpath -ldflags '-s -w -H=windowsgui' -o build ./admin ./userapp
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: windows-amd64
+          path: |
+            build/admin.exe
+            build/userapp.exe
+          if-no-files-found: error
+
+  release:
+    needs: [test, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-amd64
+      - name: Publish Windows release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=application-db-messaging-windows-amd64.zip
+          zip -q "$archive" admin.exe userapp.exe
+          sha256sum "$archive" > "$archive.sha256"
+          gh release create "$GITHUB_REF_NAME" "$archive" "$archive.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes 'Windows x64. Распакуйте оба приложения в одну папку. В admin.exe создайте пользователя и назначьте права, затем запустите userapp.exe.'

@@ -2,8 +2,9 @@
 
 В админке задаются разрешённые символы для каждого пользователя. Второе приложение проверяет ввод по этим разрешениям.
 
-Нужны Go 1.25.3+, C-компилятор и [зависимости Fyne](https://docs.fyne.io/started/quick/).
-Обе команды запускайте из корня проекта в разных терминалах, чтобы приложения использовали одну базу SQLite (`data.db`).
+[Скачать для Windows x64](https://github.com/BleSSSeDDD/application-db-messaging/releases/latest/download/application-db-messaging-windows-amd64.zip). Распакуйте `admin.exe` и `userapp.exe` в одну папку для общей базы SQLite (`data.db`).
+
+Для запуска из исходников нужны Go 1.25.3+, C-компилятор и [зависимости Fyne](https://docs.fyne.io/started/quick/). Запускайте команды из корня проекта в разных терминалах.
 
 ```sh
 go run ./admin
