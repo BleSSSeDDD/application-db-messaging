@@ -115,6 +115,11 @@ func (tp *TextProcessor) authenticateUser(name string) {
 func (tp *TextProcessor) loadAccessRights() error {
 	rights, err := database.GetPermissions(tp.db, tp.currentUser)
 	if err != nil {
+		tp.accessRights = nil
+		if tp.rightsInfo != nil {
+			tp.rightsInfo.SetText("Не удалось загрузить права доступа")
+			tp.resultsDisplay.SetText("")
+		}
 		return fmt.Errorf("ошибка загрузки прав доступа: %w", err)
 	}
 
@@ -125,7 +130,7 @@ func (tp *TextProcessor) loadAccessRights() error {
 			tp.accessRights[[]rune(right)[0]] = true
 		}
 	}
-	if tp.rightsInfo != nil && !maps.Equal(previous, tp.accessRights) {
+	if tp.rightsInfo != nil && (previous == nil || !maps.Equal(previous, tp.accessRights)) {
 		tp.rightsInfo.SetText(tp.rightsText())
 		tp.resultsDisplay.SetText("")
 	}
@@ -181,8 +186,9 @@ func (tp *TextProcessor) displayWorkArea() {
 			return
 		}
 
-		processedText := tp.applyFilter(inputText)
-		resultsDisplay.SetText(processedText)
+		if err := tp.processText(inputText); err != nil {
+			dialog.ShowError(err, tp.mainWindow)
+		}
 	})
 	processAction.Importance = widget.HighImportance
 
@@ -251,6 +257,15 @@ func (tp *TextProcessor) displayWorkArea() {
 
 	scrollableContent := container.NewScroll(mainContent)
 	tp.mainWindow.SetContent(scrollableContent)
+}
+
+func (tp *TextProcessor) processText(input string) error {
+	// Права могли измениться между обновлениями экрана.
+	if err := tp.loadAccessRights(); err != nil {
+		return err
+	}
+	tp.resultsDisplay.SetText(tp.applyFilter(input))
+	return nil
 }
 
 func (tp *TextProcessor) applyFilter(input string) string {
