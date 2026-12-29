@@ -62,19 +62,8 @@ func (a *AdminApp) createMatrixTab() fyne.CanvasObject {
 }
 
 func (a *AdminApp) createUserTable() *widget.Table {
-	users, err := database.GetAllUsers(a.db)
-	if err != nil {
-		log.Printf("Ошибка получения пользователей: %v", err)
-		users = []string{}
-	}
-
-	letters, err := database.GetAllLetters(a.db)
-	if err != nil {
-		log.Printf("Ошибка получения букв: %v", err)
-		letters = []string{}
-	}
-
-	allowed, matrixErr := database.GetPermissionMatrix(a.db)
+	matrix, matrixErr := database.GetPermissionMatrix(a.db)
+	users, letters := matrix.Users, matrix.Letters
 	if matrixErr != nil {
 		log.Printf("Ошибка получения прав: %v", matrixErr)
 	}
@@ -96,14 +85,14 @@ func (a *AdminApp) createUserTable() *widget.Table {
 				label.Importance = widget.HighImportance
 			} else if id.Row == 0 {
 				if id.Col-1 < len(letters) {
-					label.SetText(letters[id.Col-1])
+					label.SetText(letters[id.Col-1].Label)
 					label.Importance = widget.HighImportance
 				} else {
 					label.SetText("")
 				}
 			} else if id.Col == 0 {
 				if id.Row-1 < len(users) {
-					label.SetText(users[id.Row-1])
+					label.SetText(users[id.Row-1].Label)
 					label.Importance = widget.MediumImportance
 				} else {
 					label.SetText("")
@@ -113,7 +102,7 @@ func (a *AdminApp) createUserTable() *widget.Table {
 					if matrixErr != nil {
 						label.SetText("❌")
 						label.Importance = widget.DangerImportance
-					} else if allowed[users[id.Row-1]][letters[id.Col-1]] {
+					} else if matrix.Allowed(users[id.Row-1], letters[id.Col-1]) {
 						label.SetText("✓")
 						label.Importance = widget.SuccessImportance
 					} else {
@@ -138,27 +127,8 @@ func (a *AdminApp) createUserTable() *widget.Table {
 			return
 		}
 
-		userName := users[id.Row-1]
-		letter := letters[id.Col-1]
-		userID, err := database.FindUser(a.db, userName)
-		if err != nil {
+		if err := matrix.Toggle(a.db, users[id.Row-1], letters[id.Col-1]); err != nil {
 			dialog.ShowError(err, a.window)
-			return
-		}
-		letterID, err := database.GetLetterID(a.db, []rune(letter)[0])
-		if err != nil {
-			dialog.ShowError(err, a.window)
-			return
-		}
-
-		if allowed[userName][letter] {
-			err = database.Remove(a.db, userID, letterID)
-		} else {
-			err = database.Grant(a.db, userID, letterID)
-		}
-		if err != nil {
-			dialog.ShowError(err, a.window)
-			return
 		}
 		a.updateMatrixTable()
 	}

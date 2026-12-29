@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"laba3/database"
 	"slices"
 	"strings"
@@ -21,7 +22,49 @@ func TestMatrixClickUsesDisplayedUser(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	users, err := database.GetAllUsers(db)
+	app := test.NewApp()
+	defer app.Quit()
+	admin := &AdminApp{db: db, window: app.NewWindow("Test")}
+	table := admin.createUserTable()
+
+	first, err := database.FindUser(db, "Анна")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DeleteUser(db, first); err != nil {
+		t.Fatal(err)
+	}
+	table.OnSelected(widget.TableCellID{Row: 2, Col: 1})
+	checkPermissions(t, db, "Борис")
+	checkPermissions(t, db, "Вера", "Я")
+
+	admin.createUserTable().OnSelected(widget.TableCellID{Row: 1, Col: 1})
+	checkPermissions(t, db, "Борис", "Я")
+	checkPermissions(t, db, "Вера", "Я")
+}
+
+func checkPermissions(t *testing.T, db *sql.DB, name string, want ...string) {
+	t.Helper()
+	id, err := database.FindUser(db, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := database.GetPermissions(db, id)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("permissions for %s: got %v, want %v, err = %v", name, got, want, err)
+	}
+}
+
+func TestMatrixClickIgnoresRecreatedUser(t *testing.T) {
+	db, err := database.Init(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Create(db, "Анна", 'Я'); err != nil {
+		t.Fatal(err)
+	}
+	id, err := database.FindUser(db, "Анна")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,24 +73,14 @@ func TestMatrixClickUsesDisplayedUser(t *testing.T) {
 	admin := &AdminApp{db: db, window: app.NewWindow("Test")}
 	table := admin.createUserTable()
 
-	first, err := database.FindUser(db, users[0])
-	if err != nil {
+	if err := database.DeleteUser(db, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.DeleteUser(db, first); err != nil {
+	if err := database.Create(db, "Анна", 'Я'); err != nil {
 		t.Fatal(err)
 	}
-	table.OnSelected(widget.TableCellID{Row: 2, Col: 1})
-	rights, err := database.GetPermissionMatrix(db)
-	if err != nil || rights[users[1]]["Я"] || !rights[users[2]]["Я"] {
-		t.Fatalf("unexpected permissions after removal: %v, %v", rights, err)
-	}
-
-	admin.createUserTable().OnSelected(widget.TableCellID{Row: 1, Col: 1})
-	rights, err = database.GetPermissionMatrix(db)
-	if err != nil || !rights[users[1]]["Я"] || !rights[users[2]]["Я"] {
-		t.Fatalf("unexpected permissions after grant: %v, %v", rights, err)
-	}
+	table.OnSelected(widget.TableCellID{Row: 1, Col: 1})
+	checkPermissions(t, db, "Анна", "Я")
 }
 
 func TestUserNames(t *testing.T) {

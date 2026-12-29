@@ -4,15 +4,22 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
 
 func Init(dbPath string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", dbPath)
-
+	sep := "?"
+	if strings.Contains(dbPath, "?") {
+		sep = "&"
+	}
+	db, err := sql.Open("sqlite", dbPath+sep+"_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
+	}
+	if dbPath == ":memory:" {
+		db.SetMaxOpenConns(1)
 	}
 
 	if !tablesExist(db) {
@@ -170,14 +177,6 @@ func RemoveLetters(db *sql.DB, userID int, letters ...rune) (bool, error) {
 	return changed && err == nil, err
 }
 
-func Remove(db *sql.DB, UserID int, LetterID int) error {
-	_, err := db.Exec(
-		"DELETE FROM user_letters WHERE user_id = ? AND letter_id = ?",
-		UserID, LetterID,
-	)
-	return err
-}
-
 func GrantAll(db *sql.DB, UserID int) error {
 	_, err := db.Exec(
 		`INSERT OR IGNORE INTO user_letters (user_id, letter_id)
@@ -219,31 +218,6 @@ func GetPermissions(db *sql.DB, UserID int) (AccessableLetters []string, err err
 	}
 
 	return letters, rows.Err()
-}
-
-func GetPermissionMatrix(db *sql.DB) (map[string]map[string]bool, error) {
-	rows, err := db.Query(`
-		SELECT u.name, l.char FROM user_letters ul
-		JOIN users u ON u.id = ul.user_id
-		JOIN letters l ON l.id = ul.letter_id
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	allowed := make(map[string]map[string]bool)
-	for rows.Next() {
-		var user, letter string
-		if err := rows.Scan(&user, &letter); err != nil {
-			return nil, err
-		}
-		if allowed[user] == nil {
-			allowed[user] = make(map[string]bool)
-		}
-		allowed[user][letter] = true
-	}
-	return allowed, rows.Err()
 }
 
 func GetLetterID(db executor, letterChar rune) (int, error) {

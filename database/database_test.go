@@ -17,6 +17,44 @@ func testDB(t *testing.T) *sql.DB {
 	return db
 }
 
+func TestGrantRejectsDeletedIDs(t *testing.T) {
+	db := testDB(t)
+	user, err := CreateUser(db, "Иван")
+	if err != nil {
+		t.Fatal(err)
+	}
+	letter, err := CreateLetter(db, 'А')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Grant(db, user, letter); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteLetter(db, letter); err != nil {
+		t.Fatal(err)
+	}
+	if err := Grant(db, user, letter); err == nil {
+		t.Error("granted a deleted letter")
+	}
+
+	// Hold the first connection so the next grant uses another one.
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := DeleteUser(db, user); err != nil {
+		t.Fatal(err)
+	}
+	letter, err = CreateLetter(db, 'Б')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Grant(db, user, letter); err == nil {
+		t.Error("granted a permission to a deleted user")
+	}
+}
+
 func TestCreateRollsBackOnFailedGrant(t *testing.T) {
 	db := testDB(t)
 	_, err := db.Exec(`CREATE TRIGGER fail_second BEFORE INSERT ON user_letters

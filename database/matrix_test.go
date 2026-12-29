@@ -5,6 +5,31 @@ import (
 	"testing"
 )
 
+func TestMatrixRejectsStaleGrant(t *testing.T) {
+	db := testDB(t)
+	user, err := CreateUser(db, "Иван")
+	if err != nil {
+		t.Fatal(err)
+	}
+	letter, err := CreateLetter(db, 'А')
+	if err != nil {
+		t.Fatal(err)
+	}
+	matrix, err := GetPermissionMatrix(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateLetter(db, letter, 'Б'); err != nil {
+		t.Fatal(err)
+	}
+	if err := matrix.Toggle(db, matrix.Users[0], matrix.Letters[0]); err == nil {
+		t.Fatal("granted a renamed letter")
+	}
+	if got, err := GetPermissions(db, user); err != nil || len(got) != 0 {
+		t.Fatalf("permissions after stale click: %v, %v", got, err)
+	}
+}
+
 func BenchmarkPermissionMatrix(b *testing.B) {
 	db, err := Init(":memory:")
 	if err != nil {
@@ -22,22 +47,14 @@ func BenchmarkPermissionMatrix(b *testing.B) {
 	}
 
 	for b.Loop() {
-		users, err := GetAllUsers(db)
-		if err != nil {
-			b.Fatal(err)
-		}
-		letters, err := GetAllLetters(db)
-		if err != nil {
-			b.Fatal(err)
-		}
-		allowed, err := GetPermissionMatrix(db)
+		matrix, err := GetPermissionMatrix(db)
 		if err != nil {
 			b.Fatal(err)
 		}
 		count := 0
-		for _, user := range users {
-			for _, letter := range letters {
-				if allowed[user][letter] {
+		for _, user := range matrix.Users {
+			for _, letter := range matrix.Letters {
+				if matrix.Allowed(user, letter) {
 					count++
 				}
 			}
